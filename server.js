@@ -22,13 +22,16 @@ app.get('/', async (req, res) => {
   const user = await User.findOne(); // lấy user đầu tiên
   if (!user) return res.send("Chưa có user nào, hãy tạo user trước bằng POST /users");
 
-  const tasks = await Task.find({ createdBy: user._id })
+  const tasks = await Task.find()
+    .populate('createdBy')
     .populate('assignedUsers')
     .populate('doneBy');
-  res.render('index', { tasks, userId: user._id });
+
+  const users = await User.find();
+  res.render('index', { tasks, userId: user._id, users });
 });
 
-// API tạo user (chỉ test bằng Postman, không dùng form web)
+// API tạo user (Postman)
 app.post('/users', async (req, res) => {
   try {
     const user = new User(req.body);
@@ -39,43 +42,89 @@ app.post('/users', async (req, res) => {
   }
 });
 
-// Thêm task từ form web
+// Tạo task (chỉ lưu createdBy, chưa assign ai)
 app.post('/tasks', async (req, res) => {
   try {
     const { title, userId } = req.body;
-    const task = new Task({ title, createdBy: userId, assignedUsers: [userId] });
+    const task = new Task({ title, createdBy: userId });
     await task.save();
-    res.redirect('/'); // quay lại trang chính
+    res.redirect('/');
   } catch (err) {
     res.status(400).send(err.message);
   }
 });
 
-// Admin phân quyền task cho user khác (test bằng Postman)
+// Lấy tất cả task
+app.get('/tasks', async (req, res) => {
+  const tasks = await Task.find()
+    .populate('createdBy')
+    .populate('assignedUsers')
+    .populate('doneBy');
+  res.json(tasks);
+});
+
+// Lấy task theo tên user
+app.get('/tasks/byUser/:username', async (req, res) => {
+  const user = await User.findOne({ username: req.params.username });
+  if (!user) return res.status(404).json({ error: 'User not found' });
+  const tasks = await Task.find({ assignedUsers: user._id })
+    .populate('createdBy')
+    .populate('assignedUsers')
+    .populate('doneBy');
+  res.json(tasks);
+});
+
+// Lấy task trong ngày hiện tại
+app.get('/tasks/today', async (req, res) => {
+  const start = new Date();
+  start.setHours(0,0,0,0);
+  const end = new Date();
+  end.setHours(23,59,59,999);
+
+  const tasks = await Task.find({ createdAt: { $gte: start, $lte: end } });
+  res.json(tasks);
+});
+
+// Lấy task chưa hoàn thành
+app.get('/tasks/pending', async (req, res) => {
+  const tasks = await Task.find({ done: false });
+  res.json(tasks);
+});
+
+// Lấy task của user có họ 'nguyễn'
+app.get('/tasks/nguyen', async (req, res) => {
+  const users = await User.find({ fullname: /nguyễn/i });
+  const userIds = users.map(u => u._id);
+  const tasks = await Task.find({ assignedUsers: { $in: userIds } })
+    .populate('createdBy')
+    .populate('assignedUsers');
+  res.json(tasks);
+});
+
+// Admin phân quyền task cho user khác
 app.post('/tasks/assign/:taskId', async (req, res) => {
   try {
     const { adminId, userId } = req.body;
-
     const admin = await User.findById(adminId);
     if (!admin || admin.role !== 'admin') {
-      return res.status(403).json({ error: 'Chỉ admin mới có quyền phân task' });
+      return res.status(403).send('Chỉ admin mới có quyền phân task');
     }
 
     const task = await Task.findById(req.params.taskId);
-    if (!task) return res.status(404).json({ error: 'Task không tồn tại' });
+    if (!task) return res.status(404).send('Task không tồn tại');
 
     if (!task.assignedUsers.includes(userId)) {
       task.assignedUsers.push(userId);
       await task.save();
     }
 
-    res.json({ message: 'Task đã được phân quyền', task });
+    res.redirect('/');
   } catch (err) {
-    res.status(400).json({ error: err.message });
+    res.status(400).send(err.message);
   }
 });
 
-// User đánh dấu task hoàn thành (form web)
+// User đánh dấu task hoàn thành
 app.post('/tasks/done/:taskId', async (req, res) => {
   try {
     const { userId } = req.body;
@@ -86,7 +135,6 @@ app.post('/tasks/done/:taskId', async (req, res) => {
       task.doneBy.push(userId);
     }
 
-    // kiểm tra nếu tất cả assignedUsers đã done
     if (task.assignedUsers.length > 0 &&
         task.assignedUsers.every(u => task.doneBy.includes(u))) {
       task.done = true;
@@ -94,13 +142,13 @@ app.post('/tasks/done/:taskId', async (req, res) => {
     }
 
     await task.save();
-    res.redirect('/'); // quay lại trang chính
+    res.redirect('/');
   } catch (err) {
     res.status(400).send(err.message);
   }
 });
 
-// Xóa task (form web)
+// Xóa task
 app.post('/tasks/delete/:id', async (req, res) => {
   await Task.findByIdAndDelete(req.params.id);
   res.redirect('/');
